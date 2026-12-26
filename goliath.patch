@@ -1,0 +1,1277 @@
+diff --git a/cmake/basegame.cmake b/cmake/basegame.cmake
+index 8a45bfca..206e8503 100644
+--- a/cmake/basegame.cmake
++++ b/cmake/basegame.cmake
+@@ -63,6 +63,7 @@ set(GAME_SOURCES
+     ${SOURCE_DIR}/game/g_svcmds.c
+     ${SOURCE_DIR}/game/g_target.c
+     ${SOURCE_DIR}/game/g_team.c
++    ${SOURCE_DIR}/game/g_goliath.c
+     ${SOURCE_DIR}/game/g_trigger.c
+     ${SOURCE_DIR}/game/g_utils.c
+     ${SOURCE_DIR}/game/g_weapon.c
+diff --git a/code/cgame/cg_draw.c b/code/cgame/cg_draw.c
+index afe09412..b80c10eb 100644
+--- a/code/cgame/cg_draw.c
++++ b/code/cgame/cg_draw.c
+@@ -2514,6 +2514,70 @@ void CG_DrawTimedMenus( void ) {
+ 	}
+ }
+ #endif
++/*
++=================
++CG_DrawGoliath
++
++Who the Goliath is and how much health he has left, at the top of the
++screen, and the Goliath's own levels on the left.
++=================
++*/
++static void CG_DrawGoliath( void ) {
++	static qhandle_t	icons[3];
++	static vec4_t		barBack = { 0.0f, 0.0f, 0.0f, 0.5f };
++	static vec4_t		barFront = { 0.8f, 0.1f, 0.1f, 0.8f };
++	const char	*info, *s;
++	int			client, health, maxHealth, stats, levels[3], i, w;
++	float		y;
++
++	info = CG_ConfigString( CS_GOLIATH );
++	if ( !info[0] ) {
++		return;
++	}
++	client = atoi( Info_ValueForKey( info, "c" ) );
++	health = atoi( Info_ValueForKey( info, "h" ) );
++	maxHealth = atoi( Info_ValueForKey( info, "m" ) );
++	if ( client < 0 || client >= MAX_CLIENTS || maxHealth <= 0 ) {
++		return;
++	}
++
++	stats = cg.snap->ps.stats[STAT_GOLIATH];
++	if ( ( stats & GOLIATH_ACTIVE ) && cg.snap->ps.clientNum == client
++		&& !( cg.snap->ps.pm_flags & PMF_FOLLOW ) ) {
++		s = "YOU ARE THE GOLIATH";
++	} else {
++		s = va( "GOLIATH: %s", cgs.clientinfo[client].name );
++	}
++	w = CG_DrawStrlen( s ) * SMALLCHAR_WIDTH;
++	CG_DrawSmallString( 320 - w / 2, 2, s, 1.0f );
++
++	if ( health > maxHealth ) {
++		health = maxHealth;
++	}
++	CG_FillRect( 220, 20, 200, 6, barBack );
++	CG_FillRect( 220, 20, 200.0f * health / maxHealth, 6, barFront );
++
++	if ( !( stats & GOLIATH_ACTIVE ) || cg.snap->ps.clientNum != client ) {
++		return;
++	}
++
++	if ( !icons[0] ) {
++		icons[0] = trap_R_RegisterShader( "icons/iconw_rocket" );
++		icons[1] = trap_R_RegisterShader( "icons/haste" );
++		icons[2] = trap_R_RegisterShader( "icons/regen" );
++	}
++	levels[0] = GOLIATH_POWER( stats );
++	levels[1] = GOLIATH_SPEED( stats );
++	levels[2] = GOLIATH_PICKUP( stats );
++
++	y = 140;
++	for ( i = 0 ; i < 3 ; i++ ) {
++		CG_DrawPic( 4, y, 24, 24, icons[i] );
++		CG_DrawBigString( 32, y + 4, va( "%i", levels[i] ), 1.0f );
++		y += 28;
++	}
++}
++
+ /*
+ =================
+ CG_Draw2D
+@@ -2593,6 +2657,8 @@ static void CG_Draw2D(stereoFrame_t stereoFrame)
+ 	CG_DrawVote();
+ 	CG_DrawTeamVote();
+ 
++	CG_DrawGoliath();
++
+ 	CG_DrawLagometer();
+ 
+ #ifdef MISSIONPACK
+diff --git a/code/cgame/cg_local.h b/code/cgame/cg_local.h
+index 6546d4d5..48dca522 100644
+--- a/code/cgame/cg_local.h
++++ b/code/cgame/cg_local.h
+@@ -1310,6 +1310,7 @@ qhandle_t CG_StatusHandle(int task);
+ // cg_player.c
+ //
+ void CG_Player( centity_t *cent );
++int CG_GoliathClient( void );
+ void CG_ResetPlayerEntity( centity_t *cent );
+ void CG_AddRefEntityWithPowerups( refEntity_t *ent, entityState_t *state, int team );
+ void CG_NewClientInfo( int clientNum );
+diff --git a/code/cgame/cg_players.c b/code/cgame/cg_players.c
+index 4a4abaad..cb93b929 100644
+--- a/code/cgame/cg_players.c
++++ b/code/cgame/cg_players.c
+@@ -2233,6 +2233,41 @@ int CG_LightVerts( vec3_t normal, int numVerts, polyVert_t *verts )
+ 	return qtrue;
+ }
+ 
++/*
++===============
++CG_GoliathClient
++
++The client number of the Goliath, -1 if there is none.
++===============
++*/
++int CG_GoliathClient( void ) {
++	const char	*info = CG_ConfigString( CS_GOLIATH );
++
++	if ( !info[0] ) {
++		return -1;
++	}
++	return atoi( Info_ValueForKey( info, "c" ) );
++}
++
++/*
++===============
++CG_AddGoliathShell
++
++The Goliath's green glow, drawn over the model like a powerup shell.
++===============
++*/
++static void CG_AddGoliathShell( refEntity_t *ent ) {
++	static qhandle_t	shell;
++	refEntity_t			glow;
++
++	if ( !shell ) {
++		shell = trap_R_RegisterShader( "goliath/shell" );
++	}
++	glow = *ent;
++	glow.customShader = shell;
++	trap_R_AddRefEntityToScene( &glow );
++}
++
+ /*
+ ===============
+ CG_Player
+@@ -2321,12 +2356,24 @@ void CG_Player( centity_t *cent ) {
+ 
+ 	VectorCopy( cent->lerpOrigin, legs.origin );
+ 
++	// Goliath: draw him bigger, standing on the same floor
++	if ( clientNum == CG_GoliathClient() ) {
++		VectorScale( legs.axis[0], GOLIATH_SCALE, legs.axis[0] );
++		VectorScale( legs.axis[1], GOLIATH_SCALE, legs.axis[1] );
++		VectorScale( legs.axis[2], GOLIATH_SCALE, legs.axis[2] );
++		legs.nonNormalizedAxes = qtrue;
++		legs.origin[2] += -MINS_Z * ( GOLIATH_SCALE - 1.0f );
++	}
++
+ 	VectorCopy( cent->lerpOrigin, legs.lightingOrigin );
+ 	legs.shadowPlane = shadowPlane;
+ 	legs.renderfx = renderfx;
+ 	VectorCopy (legs.origin, legs.oldorigin);	// don't positionally lerp at all
+ 
+ 	CG_AddRefEntityWithPowerups( &legs, &cent->currentState, ci->team );
++	if ( legs.nonNormalizedAxes ) {
++		CG_AddGoliathShell( &legs );
++	}
+ 
+ 	// if the model failed, allow the default nullmodel to be displayed
+ 	if (!legs.hModel) {
+@@ -2346,11 +2393,15 @@ void CG_Player( centity_t *cent ) {
+ 	VectorCopy( cent->lerpOrigin, torso.lightingOrigin );
+ 
+ 	CG_PositionRotatedEntityOnTag( &torso, &legs, ci->legsModel, "tag_torso");
++	torso.nonNormalizedAxes = legs.nonNormalizedAxes;
+ 
+ 	torso.shadowPlane = shadowPlane;
+ 	torso.renderfx = renderfx;
+ 
+ 	CG_AddRefEntityWithPowerups( &torso, &cent->currentState, ci->team );
++	if ( torso.nonNormalizedAxes ) {
++		CG_AddGoliathShell( &torso );
++	}
+ 
+ #ifdef MISSIONPACK
+ 	if ( cent->currentState.eFlags & EF_KAMIKAZE ) {
+@@ -2572,11 +2623,15 @@ void CG_Player( centity_t *cent ) {
+ 	VectorCopy( cent->lerpOrigin, head.lightingOrigin );
+ 
+ 	CG_PositionRotatedEntityOnTag( &head, &torso, ci->torsoModel, "tag_head");
++	head.nonNormalizedAxes = torso.nonNormalizedAxes;
+ 
+ 	head.shadowPlane = shadowPlane;
+ 	head.renderfx = renderfx;
+ 
+ 	CG_AddRefEntityWithPowerups( &head, &cent->currentState, ci->team );
++	if ( head.nonNormalizedAxes ) {
++		CG_AddGoliathShell( &head );
++	}
+ 
+ #ifdef MISSIONPACK
+ 	CG_BreathPuffs(cent, &head);
+diff --git a/code/cgame/cg_view.c b/code/cgame/cg_view.c
+index 3dba5eba..58c55e85 100644
+--- a/code/cgame/cg_view.c
++++ b/code/cgame/cg_view.c
+@@ -261,6 +261,11 @@ static void CG_OffsetThirdPersonView( void ) {
+ 
+ 	forwardScale = cos( cg_thirdPersonAngle.value / 180 * M_PI );
+ 	sideScale = sin( cg_thirdPersonAngle.value / 180 * M_PI );
++	// Goliath: the camera keeps the same distance from the bigger model
++	if ( cg.snap->ps.stats[STAT_GOLIATH] & GOLIATH_ACTIVE ) {
++		forwardScale *= GOLIATH_SCALE;
++		sideScale *= GOLIATH_SCALE;
++	}
+ 	VectorMA( view, -cg_thirdPersonRange.value * forwardScale, forward, view );
+ 	VectorMA( view, -cg_thirdPersonRange.value * sideScale, right, view );
+ 
+diff --git a/code/game/ai_dmq3.c b/code/game/ai_dmq3.c
+index eb9b5850..c2028746 100644
+--- a/code/game/ai_dmq3.c
++++ b/code/game/ai_dmq3.c
+@@ -2779,6 +2779,10 @@ int BotSameTeam(bot_state_t *bs, int entnum) {
+ 	if (gametype >= GT_TEAM) {
+ 		if (level.clients[bs->client].sess.sessionTeam == level.clients[entnum].sess.sessionTeam) return qtrue;
+ 	}
++	else if (Goliath_Allies(&g_entities[bs->client], &g_entities[entnum])) {
++		// Goliath: everybody hunts the Goliath
++		return qtrue;
++	}
+ 
+ 	return qfalse;
+ }
+diff --git a/code/game/bg_misc.c b/code/game/bg_misc.c
+index 41594096..bd59bd04 100644
+--- a/code/game/bg_misc.c
++++ b/code/game/bg_misc.c
+@@ -1050,6 +1050,11 @@ qboolean BG_CanItemBeGrabbed( int gametype, const entityState_t *ent, const play
+ 
+ 	switch( item->giType ) {
+ 	case IT_WEAPON:
++		// Goliath: only the Goliath may carry the BFG
++		if ( item->giTag == WP_BFG && ( ps->stats[STAT_GOLIATH] & GOLIATH_MODE )
++			&& !( ps->stats[STAT_GOLIATH] & GOLIATH_ACTIVE ) ) {
++			return qfalse;
++		}
+ 		return qtrue;	// weapons are always picked up
+ 
+ 	case IT_AMMO:
+diff --git a/code/game/bg_pmove.c b/code/game/bg_pmove.c
+index c7541743..4914b99d 100644
+--- a/code/game/bg_pmove.c
++++ b/code/game/bg_pmove.c
+@@ -1697,6 +1697,15 @@ static void PM_Weapon( void ) {
+ 	}
+ 	else
+ #endif
++	// Goliath: the quad barrel shotgun is slower, the rail burst reloads faster
++	if ( pm->ps->stats[STAT_GOLIATH] & GOLIATH_ACTIVE ) {
++		if ( pm->ps->weapon == WP_SHOTGUN ) {
++			addTime = 1400;
++		} else if ( pm->ps->weapon == WP_RAILGUN ) {
++			addTime = 1000;
++		}
++	}
++
+ 	if ( pm->ps->powerups[PW_HASTE] ) {
+ 		addTime /= 1.3;
+ 	}
+diff --git a/code/game/bg_public.h b/code/game/bg_public.h
+index 7d203fb0..d368aa41 100644
+--- a/code/game/bg_public.h
++++ b/code/game/bg_public.h
+@@ -86,6 +86,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+ #define CS_BOTINFO				25
+ 
+ #define	CS_ITEMS				27		// string of 0's and 1's that tell which items are present
++#define	CS_GOLIATH				28		// Goliath: info string with c (client), h (health) and m (max health)
+ 
+ #define	CS_MODELS				32
+ #define	CS_SOUNDS				(CS_MODELS+MAX_MODELS)
+@@ -215,9 +216,19 @@ typedef enum {
+ 	STAT_ARMOR,				
+ 	STAT_DEAD_YAW,					// look this direction when dead (FIXME: get rid of?)
+ 	STAT_CLIENTS_READY,				// bit mask of clients wishing to exit the intermission (FIXME: configstring?)
+-	STAT_MAX_HEALTH					// health / armor limit, changeable by handicap
++	STAT_MAX_HEALTH,				// health / armor limit, changeable by handicap
++	STAT_GOLIATH					// Goliath: GOLIATH_* bits and attribute levels
+ } statIndex_t;
+ 
++// Goliath: ps->stats[STAT_GOLIATH] holds these bits and the levels below
++#define	GOLIATH_MODE			0x0001	// the Goliath rules are on
++#define	GOLIATH_ACTIVE			0x0002	// this player is the Goliath
++#define	GOLIATH_POWER(s)		(((s) >> 4) & 15)
++#define	GOLIATH_SPEED(s)		(((s) >> 8) & 7)
++#define	GOLIATH_PICKUP(s)		(((s) >> 11) & 7)
++#define	GOLIATH_STATS(power, speed, pickup)	(((power) << 4) | ((speed) << 8) | ((pickup) << 11))
++#define	GOLIATH_SCALE			1.5f	// how much bigger the Goliath is drawn
++
+ 
+ // player_state->persistant[] indexes
+ // these fields are the only part of player_state that isn't
+diff --git a/code/game/g_active.c b/code/game/g_active.c
+index 8c9a7848..5ae49aaf 100644
+--- a/code/game/g_active.c
++++ b/code/game/g_active.c
+@@ -628,7 +628,12 @@ void ClientEvents( gentity_t *ent, int oldEventSequence ) {
+ 			break;
+ 
+ 		case EV_USE_ITEM2:		// medkit
+-			ent->health = ent->client->ps.stats[STAT_MAX_HEALTH] + 25;
++			if ( Goliath_IsGoliath( ent ) ) {
++				// Goliath: the medkit restores the Goliath to full health
++				ent->health = ent->client->ps.stats[STAT_MAX_HEALTH];
++			} else {
++				ent->health = ent->client->ps.stats[STAT_MAX_HEALTH] + 25;
++			}
+ 
+ 			break;
+ 
+@@ -842,6 +847,9 @@ void ClientThink_real( gentity_t *ent ) {
+ 	// set speed
+ 	client->ps.speed = g_speed.value;
+ 
++	// Goliath: state bits for prediction and the HUD, and the Goliath's speed
++	Goliath_ClientThink( ent );
++
+ #ifdef MISSIONPACK
+ 	if( bg_itemlist[client->ps.stats[STAT_PERSISTANT_POWERUP]].giTag == PW_SCOUT ) {
+ 		client->ps.speed *= 1.5;
+diff --git a/code/game/g_combat.c b/code/game/g_combat.c
+index b8f7448a..df5b50cc 100644
+--- a/code/game/g_combat.c
++++ b/code/game/g_combat.c
+@@ -542,6 +542,9 @@ void player_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int
+ 		AddScore( self, self->r.currentOrigin, -1 );
+ 	}
+ 
++	// Goliath: after the scores, while the Goliath still counts as one
++	Goliath_PlayerDied( self, attacker );
++
+ 	// Add team bonuses
+ 	Team_FragBonuses(self, inflictor, attacker);
+ 
+@@ -851,7 +854,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
+ 	// reduce damage by the attacker's handicap value
+ 	// unless they are rocket jumping
+ 	if ( attacker->client && attacker != targ ) {
+-		max = attacker->client->ps.stats[STAT_MAX_HEALTH];
++		// Goliath: the handicap, not the Goliath's raised health limit
++		max = attacker->client->pers.maxHealth;
+ #ifdef MISSIONPACK
+ 		if( bg_itemlist[attacker->client->ps.stats[STAT_PERSISTANT_POWERUP]].giTag == PW_GUARD ) {
+ 			max /= 2;
+@@ -860,6 +864,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
+ 		damage = damage * max / 100;
+ 	}
+ 
++	damage = Goliath_ModifyDamage( targ, attacker, damage, mod );
++
+ 	client = targ->client;
+ 
+ 	if ( client ) {
+@@ -884,6 +890,7 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
+ 	if ( dflags & DAMAGE_NO_KNOCKBACK ) {
+ 		knockback = 0;
+ 	}
++	knockback = Goliath_ModifyKnockback( targ, knockback );
+ 
+ 	// figure momentum add, even if the damage won't be taken
+ 	if ( knockback && targ->client ) {
+@@ -1022,6 +1029,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
+ 		targ->client->lasthurt_mod = mod;
+ 	}
+ 
++	Goliath_DamageDealt( targ, attacker, take + asave );
++
+ 	// do the damage
+ 	if (take) {
+ 		targ->health = targ->health - take;
+diff --git a/code/game/g_goliath.c b/code/game/g_goliath.c
+new file mode 100644
+index 00000000..c8d05412
+--- /dev/null
++++ b/code/game/g_goliath.c
+@@ -0,0 +1,496 @@
++/*
++===========================================================================
++Copyright (C) 2026 Jan Jochum
++
++This file is part of q3-goliath, a game mode for Quake III Arena.
++
++q3-goliath is free software; you can redistribute it and/or modify it
++under the terms of the GNU General Public License as published by the
++Free Software Foundation; either version 2 of the License, or (at your
++option) any later version.
++
++q3-goliath is distributed in the hope that it will be useful, but
++WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with q3-goliath; if not, write to the Free Software Foundation,
++Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
++===========================================================================
++*/
++//
++// g_goliath.c -- one player is the Goliath, everybody else hunts him
++//
++// The Goliath is bigger, has far more health and a stronger arsenal, and
++// grows with the number of players. Whoever kills him makes room for the
++// next one. Hunters score one frag for every g_goliathFragDamage points of
++// damage dealt to the Goliath; the Goliath scores one per kill. When a
++// Goliath lives too long, hunters are handed a quad damage nobody sees.
++//
++
++#include "g_local.h"
++
++#define	GOLIATH_PICK_DELAY		3000	// ms between two Goliaths
++#define	GOLIATH_KILLER_TIME		20000	// ms of hidden quad damage
++#define	GOLIATH_KILLER_MIN		10		// s, shortest wait for the next Goliath killer
++#define	GOLIATH_INFO_INTERVAL	250		// ms between CS_GOLIATH updates
++
++static char	goliathInfo[MAX_INFO_STRING];
++
++qboolean Goliath_Enabled( void ) {
++	return g_goliath.integer && g_gametype.integer == GT_FFA;
++}
++
++qboolean Goliath_IsGoliath( gentity_t *ent ) {
++	return ent && ent->client && level.goliathClient >= 0
++		&& ent->s.number == level.goliathClient;
++}
++
++static qboolean Goliath_InGame( gentity_t *ent ) {
++	return ent->inuse && ent->client
++		&& ent->client->pers.connected == CON_CONNECTED
++		&& ent->client->sess.sessionTeam != TEAM_SPECTATOR;
++}
++
++static qboolean Goliath_Alive( gentity_t *ent ) {
++	return Goliath_InGame( ent ) && ent->health > 0
++		&& ent->client->ps.pm_type == PM_NORMAL;
++}
++
++/*
++==================
++Goliath_Allies
++
++Two hunters are on the same side: they do not hurt each other unless
++g_friendlyFire is set, and bots leave each other alone.
++==================
++*/
++qboolean Goliath_Allies( gentity_t *ent1, gentity_t *ent2 ) {
++	if ( !Goliath_Enabled() || ent1 == ent2 || !ent1->client || !ent2->client ) {
++		return qfalse;
++	}
++	return !Goliath_IsGoliath( ent1 ) && !Goliath_IsGoliath( ent2 );
++}
++
++static void Goliath_GlobalSound( const char *sound, int onlyClient ) {
++	gentity_t	*te;
++
++	te = G_TempEntity( vec3_origin, EV_GLOBAL_SOUND );
++	te->s.eventParm = G_SoundIndex( (char *)sound );
++	if ( onlyClient >= 0 ) {
++		te->r.svFlags |= SVF_SINGLECLIENT;
++		te->r.singleClient = onlyClient;
++	} else {
++		te->r.svFlags |= SVF_BROADCAST;
++	}
++}
++
++static void Goliath_SendInfo( qboolean force ) {
++	char		info[MAX_INFO_STRING];
++	gentity_t	*ent;
++
++	if ( !force && level.time - level.goliathInfoTime < GOLIATH_INFO_INTERVAL ) {
++		return;
++	}
++	level.goliathInfoTime = level.time;
++
++	info[0] = '\0';
++	if ( level.goliathClient >= 0 ) {
++		ent = &g_entities[level.goliathClient];
++		Info_SetValueForKey( info, "c", va( "%i", level.goliathClient ) );
++		Info_SetValueForKey( info, "h", va( "%i", ent->health > 0 ? ent->health : 0 ) );
++		Info_SetValueForKey( info, "m", va( "%i", level.goliathMaxHealth ) );
++	}
++
++	if ( strcmp( info, goliathInfo ) ) {
++		Q_strncpyz( goliathInfo, info, sizeof( goliathInfo ) );
++		trap_SetConfigstring( CS_GOLIATH, info );
++	}
++}
++
++void Goliath_Init( void ) {
++	level.goliathClient = -1;
++	level.goliathNextPick = level.time + GOLIATH_PICK_DELAY;
++	goliathInfo[0] = '\0';
++	trap_SetConfigstring( CS_GOLIATH, "" );
++}
++
++static void Goliath_End( void ) {
++	gentity_t	*ent;
++
++	if ( level.goliathClient < 0 ) {
++		return;
++	}
++
++	ent = &g_entities[level.goliathClient];
++	if ( ent->client ) {
++		ent->client->pers.goliathLastTime = level.time ? level.time : 1;
++		ent->client->ps.stats[STAT_MAX_HEALTH] = ent->client->pers.maxHealth;
++		ent->client->ps.stats[STAT_GOLIATH] &= ~GOLIATH_ACTIVE;
++	}
++
++	level.goliathClient = -1;
++	level.goliathNextPick = level.time + GOLIATH_PICK_DELAY;
++	Goliath_SendInfo( qtrue );
++}
++
++// how many players score more than this one
++static int Goliath_Rank( gentity_t *ent ) {
++	int		i, rank = 0;
++
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		gentity_t *other = &g_entities[i];
++
++		if ( other != ent && Goliath_InGame( other )
++			&& other->client->ps.persistant[PERS_SCORE] > ent->client->ps.persistant[PERS_SCORE] ) {
++			rank++;
++		}
++	}
++	return rank;
++}
++
++static int Goliath_Players( void ) {
++	int		i, count = 0;
++
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		if ( Goliath_InGame( &g_entities[i] ) ) {
++			count++;
++		}
++	}
++	return count;
++}
++
++// seconds since this client was the Goliath, a long time if never
++static int Goliath_SecondsSince( gentity_t *ent ) {
++	if ( !ent->client->pers.goliathLastTime ) {
++		return 600;
++	}
++	return ( level.time - ent->client->pers.goliathLastTime ) / 1000;
++}
++
++/*
++==================
++Goliath_Pick
++
++A weighted draw: players who have waited longer, rank lower or killed the
++last Goliath are likelier to be next.
++==================
++*/
++static gentity_t *Goliath_Pick( int players ) {
++	float		weights[MAX_CLIENTS];
++	float		total = 0, r;
++	int			i, seconds;
++
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		gentity_t *ent = &g_entities[i];
++
++		weights[i] = 0;
++		if ( !Goliath_Alive( ent ) ) {
++			continue;
++		}
++		seconds = Goliath_SecondsSince( ent );
++		if ( seconds > 120 ) {
++			seconds = 120;
++		}
++		weights[i] = 1.0f + seconds / 20.0f
++			+ 2.0f * Goliath_Rank( ent ) / players
++			+ ( ent->client->pers.goliathSlayer ? 3.0f : 0.0f );
++		total += weights[i];
++	}
++
++	if ( total <= 0 ) {
++		return NULL;
++	}
++
++	r = random() * total;
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		if ( weights[i] <= 0 ) {
++			continue;
++		}
++		if ( r < weights[i] ) {
++			return &g_entities[i];
++		}
++		r -= weights[i];
++	}
++
++	// rounding: the last candidate
++	for ( i = level.maxclients - 1 ; i >= 0 ; i-- ) {
++		if ( weights[i] > 0 ) {
++			return &g_entities[i];
++		}
++	}
++	return NULL;
++}
++
++static void Goliath_GiveAmmo( gclient_t *client, int weapon, int amount ) {
++	if ( client->ps.ammo[weapon] < amount ) {
++		client->ps.ammo[weapon] = amount;
++	}
++}
++
++static void Goliath_Become( gentity_t *ent, int players ) {
++	gclient_t	*client = ent->client;
++	int			points, power, speed, pickup, rank, seconds, i;
++
++	// more players, a lower rank and a longer wait make a stronger Goliath
++	rank = Goliath_Rank( ent );
++	seconds = Goliath_SecondsSince( ent );
++	points = players - 1;
++	if ( players >= 3 ) {
++		points += ( 3 * rank ) / players;	// 0 at the top, 2 at the bottom
++	}
++	points += seconds >= 120 ? 2 : seconds >= 60 ? 1 : 0;
++
++	power = points > 8 ? 8 : points;
++	speed = points / 3 > 3 ? 3 : points / 3;
++	pickup = points / 2 > 4 ? 4 : points / 2;
++
++	level.goliathClient = ent->s.number;
++	level.goliathStartTime = level.time;
++	level.goliathKillers = 0;
++	level.goliathNextKiller = level.time + g_goliathKillerDelay.integer * 1000;
++	level.goliathStats = GOLIATH_STATS( power, speed, pickup );
++	level.goliathMaxHealth = 200 + 100 * ( players - 1 );
++	if ( level.goliathMaxHealth > 1200 ) {
++		level.goliathMaxHealth = 1200;
++	}
++	level.goliathMaxHealth = level.goliathMaxHealth * client->pers.maxHealth / 100;
++
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		if ( g_entities[i].client ) {
++			g_entities[i].client->pers.goliathSlayer = qfalse;
++			g_entities[i].client->pers.goliathDamage = 0;
++		}
++	}
++
++	client->ps.stats[STAT_MAX_HEALTH] = level.goliathMaxHealth;
++	ent->health = client->ps.stats[STAT_HEALTH] = level.goliathMaxHealth;
++	if ( client->ps.stats[STAT_ARMOR] < 100 ) {
++		client->ps.stats[STAT_ARMOR] = 100;
++	}
++
++	client->ps.stats[STAT_WEAPONS] |= ( 1 << WP_GAUNTLET ) | ( 1 << WP_MACHINEGUN )
++		| ( 1 << WP_SHOTGUN ) | ( 1 << WP_GRENADE_LAUNCHER ) | ( 1 << WP_ROCKET_LAUNCHER )
++		| ( 1 << WP_LIGHTNING ) | ( 1 << WP_RAILGUN ) | ( 1 << WP_PLASMAGUN ) | ( 1 << WP_BFG );
++	Goliath_GiveAmmo( client, WP_MACHINEGUN, 200 );
++	Goliath_GiveAmmo( client, WP_SHOTGUN, 30 );
++	Goliath_GiveAmmo( client, WP_GRENADE_LAUNCHER, 20 );
++	Goliath_GiveAmmo( client, WP_ROCKET_LAUNCHER, 30 );
++	Goliath_GiveAmmo( client, WP_LIGHTNING, 150 );
++	Goliath_GiveAmmo( client, WP_RAILGUN, 20 );
++	Goliath_GiveAmmo( client, WP_PLASMAGUN, 100 );
++	Goliath_GiveAmmo( client, WP_BFG, 20 );
++
++	client->ps.stats[STAT_GOLIATH] = GOLIATH_MODE | GOLIATH_ACTIVE | level.goliathStats;
++
++	trap_SendServerCommand( -1, va( "print \"%s" S_COLOR_WHITE " is the Goliath.\n\"",
++		client->pers.netname ) );
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		if ( i == ent->s.number ) {
++			trap_SendServerCommand( i, va( "cp \"You are the " S_COLOR_RED "GOLIATH" S_COLOR_WHITE "\n"
++				"Power %i  Speed %i  Pickup %i\n\"", power, speed, pickup ) );
++		} else if ( Goliath_InGame( &g_entities[i] ) ) {
++			trap_SendServerCommand( i, va( "cp \"%s" S_COLOR_WHITE "\nis the " S_COLOR_RED "GOLIATH\n\"",
++				client->pers.netname ) );
++		}
++	}
++	Goliath_GlobalSound( "sound/world/klaxon2.wav", -1 );
++	Goliath_SendInfo( qtrue );
++}
++
++/*
++==================
++Goliath_PlayerDied
++==================
++*/
++void Goliath_PlayerDied( gentity_t *self, gentity_t *attacker ) {
++	if ( !Goliath_IsGoliath( self ) ) {
++		return;
++	}
++
++	if ( attacker && attacker->client && attacker != self ) {
++		attacker->client->pers.goliathSlayer = qtrue;
++		trap_SendServerCommand( -1, va( "cp \"%s" S_COLOR_WHITE "\nkilled the " S_COLOR_RED "GOLIATH\n\"",
++			attacker->client->pers.netname ) );
++	} else {
++		trap_SendServerCommand( -1, "cp \"The " S_COLOR_RED "GOLIATH" S_COLOR_WHITE " is dead\n\"" );
++	}
++	Goliath_End();
++}
++
++// a hunter at random gets quad damage that nobody can see
++static void Goliath_ChooseKiller( void ) {
++	int		candidates[MAX_CLIENTS];
++	int		count = 0, i, seconds;
++
++	for ( i = 0 ; i < level.maxclients ; i++ ) {
++		gentity_t *ent = &g_entities[i];
++
++		if ( Goliath_Alive( ent ) && !Goliath_IsGoliath( ent )
++			&& ent->client->goliathKillerTime <= level.time ) {
++			candidates[count++] = i;
++		}
++	}
++
++	level.goliathKillers++;
++	seconds = g_goliathKillerDelay.integer - 10 * level.goliathKillers;
++	if ( seconds < GOLIATH_KILLER_MIN ) {
++		seconds = GOLIATH_KILLER_MIN;
++	}
++	level.goliathNextKiller = level.time + seconds * 1000;
++
++	if ( !count ) {
++		return;
++	}
++
++	i = candidates[rand() % count];
++	g_entities[i].client->goliathKillerTime = level.time + GOLIATH_KILLER_TIME;
++	trap_SendServerCommand( i, "cp \"You are a " S_COLOR_RED "GOLIATH KILLER" S_COLOR_WHITE "\n"
++		"Quad damage for 20 seconds\n\"" );
++	Goliath_GlobalSound( "sound/items/quaddamage.wav", i );
++}
++
++/*
++==================
++Goliath_Frame
++==================
++*/
++void Goliath_Frame( void ) {
++	gentity_t	*ent;
++	int			players;
++
++	if ( !Goliath_Enabled() ) {
++		Goliath_End();
++		return;
++	}
++	if ( level.intermissiontime ) {
++		return;
++	}
++
++	if ( level.goliathClient >= 0 ) {
++		ent = &g_entities[level.goliathClient];
++		if ( !Goliath_Alive( ent ) ) {
++			// left, went to spectate or died without player_die
++			Goliath_End();
++			return;
++		}
++		if ( g_goliathKillerDelay.integer > 0 && level.time >= level.goliathNextKiller ) {
++			Goliath_ChooseKiller();
++		}
++		Goliath_SendInfo( qfalse );
++		return;
++	}
++
++	if ( level.time < level.goliathNextPick ) {
++		return;
++	}
++	players = Goliath_Players();
++	if ( players < 2 ) {
++		return;
++	}
++	ent = Goliath_Pick( players );
++	if ( ent ) {
++		Goliath_Become( ent, players );
++	}
++}
++
++/*
++==================
++Goliath_ClientThink
++
++Called every client think, after ps.speed is set and before the move.
++==================
++*/
++void Goliath_ClientThink( gentity_t *ent ) {
++	gclient_t	*client = ent->client;
++	int			stats = 0;
++
++	if ( Goliath_Enabled() ) {
++		stats = GOLIATH_MODE;
++		if ( Goliath_IsGoliath( ent ) ) {
++			stats |= GOLIATH_ACTIVE | level.goliathStats;
++			client->ps.stats[STAT_MAX_HEALTH] = level.goliathMaxHealth;
++			// big and heavy at first, quicker with each speed level
++			client->ps.speed *= 0.85f + 0.1f * GOLIATH_SPEED( level.goliathStats );
++		}
++	}
++	client->ps.stats[STAT_GOLIATH] = stats;
++}
++
++/*
++==================
++Goliath_ModifyDamage
++
++The Goliath's power raises the weapons Goliath_FireWeapon leaves alone.
++==================
++*/
++int Goliath_ModifyDamage( gentity_t *targ, gentity_t *attacker, int damage, int mod ) {
++	int		power;
++
++	if ( !Goliath_IsGoliath( attacker ) || targ == attacker ) {
++		return damage;
++	}
++
++	switch ( mod ) {
++	case MOD_GAUNTLET:
++	case MOD_LIGHTNING:
++	case MOD_PLASMA:
++	case MOD_PLASMA_SPLASH:
++		power = GOLIATH_POWER( level.goliathStats );
++		return damage * ( 100 + 15 * power ) / 100;
++	default:
++		return damage;
++	}
++}
++
++int Goliath_ModifyKnockback( gentity_t *targ, int knockback ) {
++	// the Goliath is heavy
++	if ( Goliath_IsGoliath( targ ) ) {
++		return knockback / 2;
++	}
++	return knockback;
++}
++
++/*
++==================
++Goliath_DamageDealt
++
++Hunters turn damage dealt to the Goliath into frags.
++==================
++*/
++void Goliath_DamageDealt( gentity_t *targ, gentity_t *attacker, int take ) {
++	int		per;
++
++	if ( !Goliath_IsGoliath( targ ) || !attacker || !attacker->client
++		|| attacker == targ || targ->health <= 0 ) {
++		return;
++	}
++
++	// what the Goliath had left counts, not overkill
++	if ( take > targ->health + targ->client->ps.stats[STAT_ARMOR] ) {
++		take = targ->health + targ->client->ps.stats[STAT_ARMOR];
++	}
++
++	per = g_goliathFragDamage.integer > 0 ? g_goliathFragDamage.integer : 150;
++	attacker->client->pers.goliathDamage += take;
++	while ( attacker->client->pers.goliathDamage >= per ) {
++		attacker->client->pers.goliathDamage -= per;
++		AddScore( attacker, targ->r.currentOrigin, 1 );
++	}
++}
++
++int Goliath_PickupAmount( gentity_t *other, int quantity ) {
++	// each pickup level adds half of the item
++	if ( Goliath_IsGoliath( other ) ) {
++		return quantity * ( 2 + GOLIATH_PICKUP( level.goliathStats ) ) / 2;
++	}
++	return quantity;
++}
++
++float Goliath_DamageFactor( gentity_t *ent ) {
++	if ( ent->client && ent->client->goliathKillerTime > level.time ) {
++		return g_quadfactor.value;
++	}
++	return 1.0f;
++}
+diff --git a/code/game/g_items.c b/code/game/g_items.c
+index 6cb31aa4..c7d67e5a 100644
+--- a/code/game/g_items.c
++++ b/code/game/g_items.c
+@@ -224,7 +224,7 @@ int Pickup_Ammo (gentity_t *ent, gentity_t *other)
+ 		quantity = ent->item->quantity;
+ 	}
+ 
+-	Add_Ammo (other, ent->item->giTag, quantity);
++	Add_Ammo (other, ent->item->giTag, Goliath_PickupAmount( other, quantity ));
+ 
+ 	return RESPAWN_AMMO;
+ }
+@@ -298,6 +298,12 @@ int Pickup_Health (gentity_t *ent, gentity_t *other) {
+ 		quantity = ent->item->quantity;
+ 	}
+ 
++	if ( Goliath_IsGoliath( other ) ) {
++		// Goliath: more from each pickup, but never over the Goliath's limit
++		quantity = Goliath_PickupAmount( other, quantity );
++		max = other->client->ps.stats[STAT_MAX_HEALTH];
++	}
++
+ 	other->health += quantity;
+ 
+ 	if (other->health > max ) {
+@@ -331,8 +337,13 @@ int Pickup_Armor( gentity_t *ent, gentity_t *other ) {
+ 		other->client->ps.stats[STAT_ARMOR] = upperBound;
+ 	}
+ #else
+-	other->client->ps.stats[STAT_ARMOR] += ent->item->quantity;
+-	if ( other->client->ps.stats[STAT_ARMOR] > other->client->ps.stats[STAT_MAX_HEALTH] * 2 ) {
++	other->client->ps.stats[STAT_ARMOR] += Goliath_PickupAmount( other, ent->item->quantity );
++	if ( Goliath_IsGoliath( other ) ) {
++		// Goliath: armor stays at the normal limit, the health is what grows
++		if ( other->client->ps.stats[STAT_ARMOR] > other->client->pers.maxHealth * 2 ) {
++			other->client->ps.stats[STAT_ARMOR] = other->client->pers.maxHealth * 2;
++		}
++	} else if ( other->client->ps.stats[STAT_ARMOR] > other->client->ps.stats[STAT_MAX_HEALTH] * 2 ) {
+ 		other->client->ps.stats[STAT_ARMOR] = other->client->ps.stats[STAT_MAX_HEALTH] * 2;
+ 	}
+ #endif
+diff --git a/code/game/g_local.h b/code/game/g_local.h
+index 10ec8dbf..ef1a8db5 100644
+--- a/code/game/g_local.h
++++ b/code/game/g_local.h
+@@ -246,6 +246,9 @@ typedef struct {
+ 	int			voteCount;			// to prevent people from constantly calling votes
+ 	int			teamVoteCount;		// to prevent people from constantly calling votes
+ 	qboolean	teamInfo;			// send team overlay updates?
++	int			goliathDamage;		// Goliath: damage dealt to the Goliath, not yet turned into frags
++	int			goliathLastTime;	// Goliath: level.time this client stopped being the Goliath, 0 if never
++	qboolean	goliathSlayer;		// Goliath: this client killed the last Goliath
+ } clientPersistant_t;
+ 
+ 
+@@ -290,6 +293,8 @@ struct gclient_s {
+ 	int			lasthurt_client;	// last client that damaged this client
+ 	int			lasthurt_mod;		// type of damage the client did
+ 
++	int			goliathKillerTime;	// Goliath: hidden quad damage until this level.time
++
+ 	// timers
+ 	int			respawnTime;		// can respawn when time > this, force after g_forcerespwan
+ 	int			inactivityTime;		// kick players when time > this
+@@ -407,6 +412,16 @@ typedef struct {
+ #ifdef MISSIONPACK
+ 	int			portalSequence;
+ #endif
++
++	// Goliath
++	int			goliathClient;			// client number of the Goliath, -1 if there is none
++	int			goliathStartTime;		// level.time the Goliath was chosen
++	int			goliathNextPick;		// level.time a new Goliath may be chosen
++	int			goliathNextKiller;		// level.time the next Goliath killer is chosen
++	int			goliathKillers;			// Goliath killers chosen during this Goliath
++	int			goliathMaxHealth;
++	int			goliathStats;			// GOLIATH_STATS() of the Goliath
++	int			goliathInfoTime;		// level.time CS_GOLIATH was last sent
+ } level_locals_t;
+ 
+ 
+@@ -629,6 +644,23 @@ void G_RunClient( gentity_t *ent );
+ // g_team.c
+ //
+ qboolean OnSameTeam( gentity_t *ent1, gentity_t *ent2 );
++
++//
++// g_goliath.c
++//
++qboolean Goliath_Enabled( void );
++qboolean Goliath_IsGoliath( gentity_t *ent );
++qboolean Goliath_Allies( gentity_t *ent1, gentity_t *ent2 );
++void Goliath_Init( void );
++void Goliath_Frame( void );
++void Goliath_ClientThink( gentity_t *ent );
++void Goliath_PlayerDied( gentity_t *self, gentity_t *attacker );
++int Goliath_ModifyDamage( gentity_t *targ, gentity_t *attacker, int damage, int mod );
++int Goliath_ModifyKnockback( gentity_t *targ, int knockback );
++void Goliath_DamageDealt( gentity_t *targ, gentity_t *attacker, int take );
++int Goliath_PickupAmount( gentity_t *other, int quantity );
++float Goliath_DamageFactor( gentity_t *ent );
++qboolean Goliath_FireWeapon( gentity_t *ent );
+ void Team_CheckDroppedItem( gentity_t *dropped );
+ qboolean CheckObeliskAttack( gentity_t *obelisk, gentity_t *attacker );
+ 
+@@ -712,6 +744,9 @@ extern	vmCvar_t	g_gravity;
+ extern	vmCvar_t	g_speed;
+ extern	vmCvar_t	g_knockback;
+ extern	vmCvar_t	g_quadfactor;
++extern	vmCvar_t	g_goliath;
++extern	vmCvar_t	g_goliathFragDamage;
++extern	vmCvar_t	g_goliathKillerDelay;
+ extern	vmCvar_t	g_forcerespawn;
+ extern	vmCvar_t	g_inactivity;
+ extern	vmCvar_t	g_debugMove;
+diff --git a/code/game/g_main.c b/code/game/g_main.c
+index ed5d4ead..1f51a72c 100644
+--- a/code/game/g_main.c
++++ b/code/game/g_main.c
+@@ -54,6 +54,9 @@ vmCvar_t	g_gravity;
+ vmCvar_t	g_cheats;
+ vmCvar_t	g_knockback;
+ vmCvar_t	g_quadfactor;
++vmCvar_t	g_goliath;
++vmCvar_t	g_goliathFragDamage;
++vmCvar_t	g_goliathKillerDelay;
+ vmCvar_t	g_forcerespawn;
+ vmCvar_t	g_inactivity;
+ vmCvar_t	g_debugMove;
+@@ -142,6 +145,9 @@ static cvarTable_t		gameCvarTable[] = {
+ 	{ &g_gravity, "g_gravity", "800", 0, 0, qtrue  },
+ 	{ &g_knockback, "g_knockback", "1000", 0, 0, qtrue  },
+ 	{ &g_quadfactor, "g_quadfactor", "3", 0, 0, qtrue  },
++	{ &g_goliath, "g_goliath", "1", CVAR_SERVERINFO | CVAR_LATCH, 0, qfalse  },
++	{ &g_goliathFragDamage, "g_goliathFragDamage", "150", 0, 0, qtrue  },
++	{ &g_goliathKillerDelay, "g_goliathKillerDelay", "45", 0, 0, qtrue  },
+ 	{ &g_weaponRespawn, "g_weaponrespawn", "5", 0, 0, qtrue  },
+ 	{ &g_weaponTeamRespawn, "g_weaponTeamRespawn", "30", 0, 0, qtrue },
+ 	{ &g_forcerespawn, "g_forcerespawn", "20", 0, 0, qtrue },
+@@ -509,6 +515,8 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
+ 	G_RemapTeamShaders();
+ 
+ 	trap_SetConfigstring( CS_INTERMISSION, "" );
++
++	Goliath_Init();
+ }
+ 
+ 
+@@ -1872,6 +1880,9 @@ void G_RunFrame( int levelTime ) {
+ 	// see if it is time to do a tournement restart
+ 	CheckTournament();
+ 
++	// Goliath: choose, check and announce the Goliath
++	Goliath_Frame();
++
+ 	// see if it is time to end the level
+ 	CheckExitRules();
+ 
+diff --git a/code/game/g_team.c b/code/game/g_team.c
+index ada16f11..de9a67bc 100644
+--- a/code/game/g_team.c
++++ b/code/game/g_team.c
+@@ -168,7 +168,7 @@ qboolean OnSameTeam( gentity_t *ent1, gentity_t *ent2 ) {
+ 	}
+ 
+ 	if ( g_gametype.integer < GT_TEAM ) {
+-		return qfalse;
++		return Goliath_Allies( ent1, ent2 );
+ 	}
+ 
+ 	if ( ent1->client->sess.sessionTeam == ent2->client->sess.sessionTeam ) {
+diff --git a/code/game/g_weapon.c b/code/game/g_weapon.c
+index d78afb0f..adb72ab2 100644
+--- a/code/game/g_weapon.c
++++ b/code/game/g_weapon.c
+@@ -810,6 +810,8 @@ void FireWeapon( gentity_t *ent ) {
+ 		s_quadFactor *= 2;
+ 	}
+ #endif
++	// Goliath: a Goliath killer's hidden quad damage
++	s_quadFactor *= Goliath_DamageFactor( ent );
+ 
+ 	// track shots taken for accuracy tracking.  Grapple is not a weapon and gauntet is just not tracked
+ 	if( ent->s.weapon != WP_GRAPPLING_HOOK && ent->s.weapon != WP_GAUNTLET ) {
+@@ -829,6 +831,11 @@ void FireWeapon( gentity_t *ent ) {
+ 
+ 	CalcMuzzlePointOrigin ( ent, ent->client->oldOrigin, forward, right, up, muzzle );
+ 
++	// Goliath: the Goliath's own arsenal
++	if ( Goliath_IsGoliath( ent ) && Goliath_FireWeapon( ent ) ) {
++		return;
++	}
++
+ 	// fire the specific weapon
+ 	switch( ent->s.weapon ) {
+ 	case WP_GAUNTLET:
+@@ -883,6 +890,188 @@ void FireWeapon( gentity_t *ent ) {
+ }
+ 
+ 
++
++/*
++======================================================================
++
++GOLIATH
++
++The Goliath's weapons. Power, the first of the Goliath's levels, raises
++their damage and the number of shots. Weapons not handled here fire as
++usual, with the damage raised in Goliath_ModifyDamage.
++
++======================================================================
++*/
++
++static void Goliath_ShotgunFire( gentity_t *ent, int pellets ) {
++	gentity_t	*tent;
++	vec3_t		end, localForward, localRight, localUp;
++	float		r, u;
++	int			seed, i;
++	qboolean	hitClient = qfalse;
++
++	// the client draws its usual pattern from the same seed
++	tent = G_TempEntity( muzzle, EV_SHOTGUN );
++	VectorScale( forward, 4096, tent->s.origin2 );
++	SnapVector( tent->s.origin2 );
++	tent->s.eventParm = rand() & 255;
++	tent->s.otherEntityNum = ent->s.number;
++
++	seed = tent->s.eventParm;
++	VectorNormalize2( tent->s.origin2, localForward );
++	PerpendicularVector( localRight, localForward );
++	CrossProduct( localForward, localRight, localUp );
++
++	for ( i = 0 ; i < pellets ; i++ ) {
++		r = Q_crandom( &seed ) * DEFAULT_SHOTGUN_SPREAD * 16;
++		u = Q_crandom( &seed ) * DEFAULT_SHOTGUN_SPREAD * 16;
++		VectorMA( tent->s.pos.trBase, 8192 * 16, localForward, end );
++		VectorMA( end, r, localRight, end );
++		VectorMA( end, u, localUp, end );
++		if ( ShotgunPellet( tent->s.pos.trBase, end, ent ) && !hitClient ) {
++			hitClient = qtrue;
++			ent->client->accuracy_hits++;
++		}
++	}
++}
++
++static void Goliath_SpreadDir( float yawOffset, vec3_t dir ) {
++	vec3_t	angles;
++
++	vectoangles( forward, angles );
++	angles[YAW] += yawOffset;
++	AngleVectors( angles, dir, NULL, NULL );
++}
++
++static void Goliath_GrenadeFire( gentity_t *ent, int power ) {
++	gentity_t	*m;
++	vec3_t		dir;
++	int			i;
++
++	for ( i = -1 ; i <= 1 ; i++ ) {
++		Goliath_SpreadDir( i * 8.0f, dir );
++		dir[2] += 0.2f;
++		VectorNormalize( dir );
++
++		m = fire_grenade( ent, muzzle, dir );
++		m->damage = ( 100 + 25 * power ) * s_quadFactor;
++		m->splashDamage = m->damage;
++		m->splashRadius = 240;
++		VectorScale( m->s.pos.trDelta, 2, m->s.pos.trDelta );
++		SnapVector( m->s.pos.trDelta );
++	}
++}
++
++static void Goliath_RocketFire( gentity_t *ent, int power ) {
++	gentity_t	*m;
++	vec3_t		dir;
++	float		damage;
++	int			count, i;
++
++	if ( power <= 0 ) {
++		count = 1;
++		damage = 200;
++	} else if ( power < 5 ) {
++		count = 3;
++		damage = 100 + 10 * power;
++	} else {
++		count = 5;
++		damage = ( 100 + 10 * power ) * 0.8f;
++	}
++
++	for ( i = 0 ; i < count ; i++ ) {
++		Goliath_SpreadDir( ( i - count / 2 ) * 6.0f, dir );
++		m = fire_rocket( ent, muzzle, dir );
++		m->damage = damage * s_quadFactor;
++		m->splashDamage = damage * 1.2f * s_quadFactor;
++	}
++}
++
++// fires the rest of a rail burst, one rail every 100 ms
++static void Goliath_RailBurstThink( gentity_t *self ) {
++	gentity_t	*owner = self->parent;
++
++	if ( self->count <= 0 || !owner || !owner->inuse || !owner->client
++		|| owner->health <= 0 || !Goliath_IsGoliath( owner )
++		|| owner->client->ps.weapon != WP_RAILGUN ) {
++		G_FreeEntity( self );
++		return;
++	}
++
++	s_quadFactor = 1.5f * Goliath_DamageFactor( owner );
++	if ( owner->client->ps.powerups[PW_QUAD] ) {
++		s_quadFactor *= g_quadfactor.value;
++	}
++
++	AngleVectors( owner->client->ps.viewangles, forward, right, up );
++	CalcMuzzlePointOrigin( owner, owner->client->oldOrigin, forward, right, up, muzzle );
++	owner->client->accuracy_shots++;
++	weapon_railgun_fire( owner );
++
++	self->count--;
++	self->nextthink = level.time + 100;
++}
++
++static void Goliath_RailFire( gentity_t *ent, int power ) {
++	gentity_t	*burst;
++	float		quad = s_quadFactor;
++
++	// 150 instead of 100 damage
++	s_quadFactor = quad * 1.5f;
++	weapon_railgun_fire( ent );
++	s_quadFactor = quad;
++
++	burst = G_Spawn();
++	burst->classname = "goliath_railburst";
++	burst->r.svFlags = SVF_NOCLIENT;
++	burst->parent = ent;
++	burst->count = power / 2 + 1;
++	burst->think = Goliath_RailBurstThink;
++	burst->nextthink = level.time + 100;
++}
++
++static void Goliath_BFGFire( gentity_t *ent, int power ) {
++	gentity_t	*m;
++
++	m = fire_bfg( ent, muzzle, forward );
++	m->damage = ( 100 + 35 * power ) * s_quadFactor;
++	m->splashDamage = m->damage;
++}
++
++/*
++===============
++Goliath_FireWeapon
++
++Returns qfalse for weapons that fire as usual.
++===============
++*/
++qboolean Goliath_FireWeapon( gentity_t *ent ) {
++	int		power = GOLIATH_POWER( ent->client->ps.stats[STAT_GOLIATH] );
++
++	switch( ent->s.weapon ) {
++	case WP_MACHINEGUN:
++		Bullet_Fire( ent, MACHINEGUN_SPREAD, 8 + 2 * power, MOD_MACHINEGUN );
++		return qtrue;
++	case WP_SHOTGUN:
++		Goliath_ShotgunFire( ent, 25 + 4 * power );
++		return qtrue;
++	case WP_GRENADE_LAUNCHER:
++		Goliath_GrenadeFire( ent, power );
++		return qtrue;
++	case WP_ROCKET_LAUNCHER:
++		Goliath_RocketFire( ent, power );
++		return qtrue;
++	case WP_RAILGUN:
++		Goliath_RailFire( ent, power );
++		return qtrue;
++	case WP_BFG:
++		Goliath_BFGFire( ent, power );
++		return qtrue;
++	default:
++		return qfalse;
++	}
++}
++
+ #ifdef MISSIONPACK
+ 
+ /*
