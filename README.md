@@ -1,7 +1,7 @@
 # q3-goliath
 
 A game mode for Quake III Arena: one player is the **Goliath**, everybody else
-hunts him. The Goliath is half again as big, glows green, has far more health
+hunts him. The Goliath is half again as big, and as easy to hit, glows green, has far more health
 and a stronger arsenal, and grows with the number of players. Whoever kills
 him makes room for the next one.
 
@@ -27,6 +27,10 @@ used; its source was never published.
   frag for every 150 points of damage they deal to the Goliath. The Goliath
   scores one frag per kill. The top of the screen shows who the Goliath is and
   how much health he has left.
+- The Goliath's box is as big as he looks: one and a half times as wide and
+  tall, standing on the same floor, with his eyes higher up. He is easier to
+  hit and does not fit everywhere a hunter does. A player only becomes the
+  Goliath where that box fits.
 - The medkit restores the Goliath to full health. Only the Goliath can carry
   the BFG.
 - **Goliath killers**: when a Goliath lives too long, a random hunter gets
@@ -38,7 +42,7 @@ used; its source was never published.
 | Machinegun | 8 + 2 × power damage per bullet |
 | Shotgun | quad barrel: 25 + 4 × power pellets, fires every 1.4 s |
 | Grenade launcher | three grenades in a spread, 100 + 25 × power damage, wider blast, twice as fast |
-| Rocket launcher | power 0: one rocket with double damage; 1–4: three rockets; 5 and up: five |
+| Rocket launcher | power 0: one rocket with double damage; 1–4: three rockets, 5 and up: five, flying as a spiral around the line of fire (or as a fan, with `g_goliathSpiral 0`) |
 | Railgun | a burst of power / 2 + 2 rails, 150 damage each, reloads in 1 s |
 | BFG | 100 + 35 × power damage |
 | Gauntlet, lightning gun, plasma gun | 15 % more damage per power level |
@@ -82,6 +86,7 @@ put the folder under `/data/goliath/`, the server settings at
 | `g_goliath` | 1 | 0 plays plain free for all; takes effect on the next map |
 | `g_goliathFragDamage` | 150 | damage to the Goliath that earns a hunter one frag |
 | `g_goliathKillerDelay` | 45 | seconds until the first Goliath killer, 0 for none |
+| `g_goliathSpiral` | 1 | 0 fires the Goliath's rockets as a fan instead of a spiral |
 | `g_friendlyFire` | 0 | 1 lets hunters hurt each other |
 
 ## Changing the code

@@ -241,7 +241,7 @@ index eb9b5850..c2028746 100644
  	return qfalse;
  }
 diff --git a/code/game/bg_misc.c b/code/game/bg_misc.c
-index 41594096..bd59bd04 100644
+index 41594096..16294494 100644
 --- a/code/game/bg_misc.c
 +++ b/code/game/bg_misc.c
 @@ -1050,6 +1050,11 @@ qboolean BG_CanItemBeGrabbed( int gametype, const entityState_t *ent, const play
@@ -256,11 +256,135 @@ index 41594096..bd59bd04 100644
  		return qtrue;	// weapons are always picked up
  
  	case IT_AMMO:
+@@ -1194,6 +1199,48 @@ BG_EvaluateTrajectory
+ 
+ ================
+ */
++/*
++================
++BG_GoliathSpiral
++
++The Goliath's spiral rockets fly a straight line and circle around it,
++the circle growing from nothing over the first GOLIATH_SPIRAL_GROW seconds
++so the rockets leave the muzzle together.
++================
++*/
++static void BG_GoliathSpiral( const trajectory_t *tr, int atTime, vec3_t pos, vec3_t vel ) {
++	vec3_t	dir, right, up;
++	float	t, angle, radius, rate, c, s;
++
++	t = ( atTime - tr->trTime ) * 0.001f;
++	if ( t < 0 ) {
++		t = 0;
++	}
++	rate = GOLIATH_SPIRAL_TURNS * 2 * M_PI;
++	angle = DEG2RAD( tr->trDuration ) + rate * t;
++	radius = GOLIATH_SPIRAL_RADIUS;
++	if ( t < GOLIATH_SPIRAL_GROW ) {
++		radius *= t / GOLIATH_SPIRAL_GROW;
++	}
++
++	VectorNormalize2( tr->trDelta, dir );
++	PerpendicularVector( right, dir );
++	CrossProduct( dir, right, up );
++	c = cos( angle );
++	s = sin( angle );
++
++	if ( pos ) {
++		VectorMA( tr->trBase, t, tr->trDelta, pos );
++		VectorMA( pos, c * radius, right, pos );
++		VectorMA( pos, s * radius, up, pos );
++	}
++	if ( vel ) {
++		VectorCopy( tr->trDelta, vel );
++		VectorMA( vel, -s * radius * rate, right, vel );
++		VectorMA( vel, c * radius * rate, up, vel );
++	}
++}
++
+ void BG_EvaluateTrajectory( const trajectory_t *tr, int atTime, vec3_t result ) {
+ 	float		deltaTime;
+ 	float		phase;
+@@ -1227,6 +1274,9 @@ void BG_EvaluateTrajectory( const trajectory_t *tr, int atTime, vec3_t result )
+ 		VectorMA( tr->trBase, deltaTime, tr->trDelta, result );
+ 		result[2] -= 0.5 * DEFAULT_GRAVITY * deltaTime * deltaTime;		// FIXME: local gravity...
+ 		break;
++	case TR_GOLIATH_SPIRAL:
++		BG_GoliathSpiral( tr, atTime, result, NULL );
++		break;
+ 	default:
+ 		Com_Error( ERR_DROP, "BG_EvaluateTrajectory: unknown trType: %i", tr->trType );
+ 		break;
+@@ -1270,6 +1320,9 @@ void BG_EvaluateTrajectoryDelta( const trajectory_t *tr, int atTime, vec3_t resu
+ 		VectorCopy( tr->trDelta, result );
+ 		result[2] -= DEFAULT_GRAVITY * deltaTime;		// FIXME: local gravity...
+ 		break;
++	case TR_GOLIATH_SPIRAL:
++		BG_GoliathSpiral( tr, atTime, NULL, result );
++		break;
+ 	default:
+ 		Com_Error( ERR_DROP, "BG_EvaluateTrajectoryDelta: unknown trType: %i", tr->trType );
+ 		break;
 diff --git a/code/game/bg_pmove.c b/code/game/bg_pmove.c
-index c7541743..4914b99d 100644
+index c7541743..c96ed59c 100644
 --- a/code/game/bg_pmove.c
 +++ b/code/game/bg_pmove.c
-@@ -1697,6 +1697,15 @@ static void PM_Weapon( void ) {
+@@ -1248,6 +1248,9 @@ Sets mins, maxs, and pm->ps->viewheight
+ static void PM_CheckDuck (void)
+ {
+ 	trace_t	trace;
++	// Goliath: a bigger box, standing on the same floor
++	float	scale = ( pm->ps->stats[STAT_GOLIATH] & GOLIATH_ACTIVE ) ? GOLIATH_SCALE : 1.0f;
++#define	PM_HEIGHT(h)	( MINS_Z + ( (h) - MINS_Z ) * scale )
+ 
+ 	if ( pm->ps->powerups[PW_INVULNERABILITY] ) {
+ 		if ( pm->ps->pm_flags & PMF_INVULEXPAND ) {
+@@ -1265,11 +1268,11 @@ static void PM_CheckDuck (void)
+ 	}
+ 	pm->ps->pm_flags &= ~PMF_INVULEXPAND;
+ 
+-	pm->mins[0] = -PLAYER_WIDTH;
+-	pm->mins[1] = -PLAYER_WIDTH;
++	pm->mins[0] = -PLAYER_WIDTH * scale;
++	pm->mins[1] = -PLAYER_WIDTH * scale;
+ 
+-	pm->maxs[0] = PLAYER_WIDTH;
+-	pm->maxs[1] = PLAYER_WIDTH;
++	pm->maxs[0] = PLAYER_WIDTH * scale;
++	pm->maxs[1] = PLAYER_WIDTH * scale;
+ 
+ 	pm->mins[2] = MINS_Z;
+ 
+@@ -1289,7 +1292,7 @@ static void PM_CheckDuck (void)
+ 		if (pm->ps->pm_flags & PMF_DUCKED)
+ 		{
+ 			// try to stand up
+-			pm->maxs[2] = DEFAULT_HEIGHT;
++			pm->maxs[2] = PM_HEIGHT( DEFAULT_HEIGHT );
+ 			pm->trace (&trace, pm->ps->origin, pm->mins, pm->maxs, pm->ps->origin, pm->ps->clientNum, pm->tracemask );
+ 			if (!trace.allsolid)
+ 				pm->ps->pm_flags &= ~PMF_DUCKED;
+@@ -1298,14 +1301,15 @@ static void PM_CheckDuck (void)
+ 
+ 	if (pm->ps->pm_flags & PMF_DUCKED)
+ 	{
+-		pm->maxs[2] = CROUCH_HEIGHT;
+-		pm->ps->viewheight = CROUCH_VIEWHEIGHT;
++		pm->maxs[2] = PM_HEIGHT( CROUCH_HEIGHT );
++		pm->ps->viewheight = PM_HEIGHT( CROUCH_VIEWHEIGHT );
+ 	}
+ 	else
+ 	{
+-		pm->maxs[2] = DEFAULT_HEIGHT;
+-		pm->ps->viewheight = DEFAULT_VIEWHEIGHT;
++		pm->maxs[2] = PM_HEIGHT( DEFAULT_HEIGHT );
++		pm->ps->viewheight = PM_HEIGHT( DEFAULT_VIEWHEIGHT );
+ 	}
++#undef	PM_HEIGHT
+ }
+ 
+ 
+@@ -1697,6 +1701,15 @@ static void PM_Weapon( void ) {
  	}
  	else
  #endif
@@ -277,7 +401,7 @@ index c7541743..4914b99d 100644
  		addTime /= 1.3;
  	}
 diff --git a/code/game/bg_public.h b/code/game/bg_public.h
-index 7d203fb0..d368aa41 100644
+index 7d203fb0..1a0312c9 100644
 --- a/code/game/bg_public.h
 +++ b/code/game/bg_public.h
 @@ -86,6 +86,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
@@ -288,7 +412,7 @@ index 7d203fb0..d368aa41 100644
  
  #define	CS_MODELS				32
  #define	CS_SOUNDS				(CS_MODELS+MAX_MODELS)
-@@ -215,9 +216,19 @@ typedef enum {
+@@ -215,9 +216,26 @@ typedef enum {
  	STAT_ARMOR,				
  	STAT_DEAD_YAW,					// look this direction when dead (FIXME: get rid of?)
  	STAT_CLIENTS_READY,				// bit mask of clients wishing to exit the intermission (FIXME: configstring?)
@@ -304,7 +428,14 @@ index 7d203fb0..d368aa41 100644
 +#define	GOLIATH_SPEED(s)		(((s) >> 8) & 7)
 +#define	GOLIATH_PICKUP(s)		(((s) >> 11) & 7)
 +#define	GOLIATH_STATS(power, speed, pickup)	(((power) << 4) | ((speed) << 8) | ((pickup) << 11))
-+#define	GOLIATH_SCALE			1.5f	// how much bigger the Goliath is drawn
++#define	GOLIATH_SCALE			1.5f	// how much bigger the Goliath is, drawn and to hit
++
++// Goliath: the spiral rockets' trajectory. trDuration holds the rocket's
++// starting angle on the spiral, in degrees.
++#define	TR_GOLIATH_SPIRAL		16
++#define	GOLIATH_SPIRAL_RADIUS	24.0f	// units from the line of flight
++#define	GOLIATH_SPIRAL_TURNS	2.5f	// turns per second
++#define	GOLIATH_SPIRAL_GROW		0.25f	// seconds until the full radius
 +
  
  // player_state->persistant[] indexes
@@ -389,10 +520,10 @@ index b8f7448a..df5b50cc 100644
  		targ->health = targ->health - take;
 diff --git a/code/game/g_goliath.c b/code/game/g_goliath.c
 new file mode 100644
-index 00000000..c8d05412
+index 00000000..dec4571b
 --- /dev/null
 +++ b/code/game/g_goliath.c
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,509 @@
 +/*
 +===========================================================================
 +Copyright (C) 2026 Jan Jochum
@@ -451,6 +582,19 @@ index 00000000..c8d05412
 +static qboolean Goliath_Alive( gentity_t *ent ) {
 +	return Goliath_InGame( ent ) && ent->health > 0
 +		&& ent->client->ps.pm_type == PM_NORMAL;
++}
++
++// whether the Goliath's bigger box fits where this player stands
++static qboolean Goliath_Fits( gentity_t *ent ) {
++	trace_t	tr;
++	vec3_t	mins, maxs;
++
++	VectorSet( mins, -PLAYER_WIDTH * GOLIATH_SCALE, -PLAYER_WIDTH * GOLIATH_SCALE, MINS_Z );
++	VectorSet( maxs, PLAYER_WIDTH * GOLIATH_SCALE, PLAYER_WIDTH * GOLIATH_SCALE,
++		MINS_Z + ( DEFAULT_HEIGHT - MINS_Z ) * GOLIATH_SCALE );
++	trap_Trace( &tr, ent->client->ps.origin, mins, maxs, ent->client->ps.origin,
++		ent->s.number, MASK_PLAYERSOLID );
++	return !tr.startsolid && !tr.allsolid;
 +}
 +
 +/*
@@ -581,7 +725,7 @@ index 00000000..c8d05412
 +		gentity_t *ent = &g_entities[i];
 +
 +		weights[i] = 0;
-+		if ( !Goliath_Alive( ent ) ) {
++		if ( !Goliath_Alive( ent ) || !Goliath_Fits( ent ) ) {
 +			continue;
 +		}
 +		seconds = Goliath_SecondsSince( ent );
@@ -932,7 +1076,7 @@ index 6cb31aa4..c7d67e5a 100644
  	}
  #endif
 diff --git a/code/game/g_local.h b/code/game/g_local.h
-index 10ec8dbf..ef1a8db5 100644
+index 10ec8dbf..2c36153e 100644
 --- a/code/game/g_local.h
 +++ b/code/game/g_local.h
 @@ -246,6 +246,9 @@ typedef struct {
@@ -995,41 +1139,44 @@ index 10ec8dbf..ef1a8db5 100644
  void Team_CheckDroppedItem( gentity_t *dropped );
  qboolean CheckObeliskAttack( gentity_t *obelisk, gentity_t *attacker );
  
-@@ -712,6 +744,9 @@ extern	vmCvar_t	g_gravity;
+@@ -712,6 +744,10 @@ extern	vmCvar_t	g_gravity;
  extern	vmCvar_t	g_speed;
  extern	vmCvar_t	g_knockback;
  extern	vmCvar_t	g_quadfactor;
 +extern	vmCvar_t	g_goliath;
 +extern	vmCvar_t	g_goliathFragDamage;
 +extern	vmCvar_t	g_goliathKillerDelay;
++extern	vmCvar_t	g_goliathSpiral;
  extern	vmCvar_t	g_forcerespawn;
  extern	vmCvar_t	g_inactivity;
  extern	vmCvar_t	g_debugMove;
 diff --git a/code/game/g_main.c b/code/game/g_main.c
-index ed5d4ead..1f51a72c 100644
+index ed5d4ead..62f56d00 100644
 --- a/code/game/g_main.c
 +++ b/code/game/g_main.c
-@@ -54,6 +54,9 @@ vmCvar_t	g_gravity;
+@@ -54,6 +54,10 @@ vmCvar_t	g_gravity;
  vmCvar_t	g_cheats;
  vmCvar_t	g_knockback;
  vmCvar_t	g_quadfactor;
 +vmCvar_t	g_goliath;
 +vmCvar_t	g_goliathFragDamage;
 +vmCvar_t	g_goliathKillerDelay;
++vmCvar_t	g_goliathSpiral;
  vmCvar_t	g_forcerespawn;
  vmCvar_t	g_inactivity;
  vmCvar_t	g_debugMove;
-@@ -142,6 +145,9 @@ static cvarTable_t		gameCvarTable[] = {
+@@ -142,6 +146,10 @@ static cvarTable_t		gameCvarTable[] = {
  	{ &g_gravity, "g_gravity", "800", 0, 0, qtrue  },
  	{ &g_knockback, "g_knockback", "1000", 0, 0, qtrue  },
  	{ &g_quadfactor, "g_quadfactor", "3", 0, 0, qtrue  },
 +	{ &g_goliath, "g_goliath", "1", CVAR_SERVERINFO | CVAR_LATCH, 0, qfalse  },
 +	{ &g_goliathFragDamage, "g_goliathFragDamage", "150", 0, 0, qtrue  },
 +	{ &g_goliathKillerDelay, "g_goliathKillerDelay", "45", 0, 0, qtrue  },
++	{ &g_goliathSpiral, "g_goliathSpiral", "1", 0, 0, qtrue  },
  	{ &g_weaponRespawn, "g_weaponrespawn", "5", 0, 0, qtrue  },
  	{ &g_weaponTeamRespawn, "g_weaponTeamRespawn", "30", 0, 0, qtrue },
  	{ &g_forcerespawn, "g_forcerespawn", "20", 0, 0, qtrue },
-@@ -509,6 +515,8 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
+@@ -509,6 +517,8 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
  	G_RemapTeamShaders();
  
  	trap_SetConfigstring( CS_INTERMISSION, "" );
@@ -1038,7 +1185,7 @@ index ed5d4ead..1f51a72c 100644
  }
  
  
-@@ -1872,6 +1880,9 @@ void G_RunFrame( int levelTime ) {
+@@ -1872,6 +1882,9 @@ void G_RunFrame( int levelTime ) {
  	// see if it is time to do a tournement restart
  	CheckTournament();
  
@@ -1062,7 +1209,7 @@ index ada16f11..de9a67bc 100644
  
  	if ( ent1->client->sess.sessionTeam == ent2->client->sess.sessionTeam ) {
 diff --git a/code/game/g_weapon.c b/code/game/g_weapon.c
-index d78afb0f..adb72ab2 100644
+index d78afb0f..88e160bd 100644
 --- a/code/game/g_weapon.c
 +++ b/code/game/g_weapon.c
 @@ -810,6 +810,8 @@ void FireWeapon( gentity_t *ent ) {
@@ -1086,7 +1233,7 @@ index d78afb0f..adb72ab2 100644
  	// fire the specific weapon
  	switch( ent->s.weapon ) {
  	case WP_GAUNTLET:
-@@ -883,6 +890,188 @@ void FireWeapon( gentity_t *ent ) {
+@@ -883,6 +890,196 @@ void FireWeapon( gentity_t *ent ) {
  }
  
  
@@ -1180,8 +1327,16 @@ index d78afb0f..adb72ab2 100644
 +	}
 +
 +	for ( i = 0 ; i < count ; i++ ) {
-+		Goliath_SpreadDir( ( i - count / 2 ) * 6.0f, dir );
-+		m = fire_rocket( ent, muzzle, dir );
++		if ( count > 1 && g_goliathSpiral.integer ) {
++			// spiral rockets: one line of flight, evenly spaced on the circle
++			m = fire_rocket( ent, muzzle, forward );
++			m->s.pos.trType = TR_GOLIATH_SPIRAL;
++			m->s.pos.trDuration = i * 360 / count;
++		} else {
++			// a fan of rockets
++			Goliath_SpreadDir( ( i - count / 2 ) * 6.0f, dir );
++			m = fire_rocket( ent, muzzle, dir );
++		}
 +		m->damage = damage * s_quadFactor;
 +		m->splashDamage = damage * 1.2f * s_quadFactor;
 +	}
