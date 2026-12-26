@@ -79,6 +79,12 @@ In the browser, with
 put the folder under `/data/goliath/`, the server settings at
 `/etc/quakejs/goliath.cfg`, and start the container with `FS_GAME=goliath`.
 
+### Admin command
+
+`goliath <player>` (by name or client number) makes that player the Goliath
+now, from the server console or with `rcon`. It does nothing if the player is
+dead, spectating, or standing where the Goliath's bigger box does not fit.
+
 ### Settings
 
 | Cvar | Default | |
